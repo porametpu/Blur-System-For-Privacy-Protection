@@ -8,9 +8,9 @@
 \addvspace {10\p@ }
 \contentsline {table}{\numberline {5}{\ignorespaces ความต้องการเชิงฟังก์ชันของระบบ}}{36}{table.4.5}%
 \contentsline {table}{\numberline {6}{\ignorespaces โครงสร้างข้อมูลหลักของระบบ}}{37}{table.caption.32}%
-\contentsline {table}{\numberline {7}{\ignorespaces ความก้าวหน้าของระบบในรอบปัจจุบัน}}{42}{table.4.7}%
-\contentsline {table}{\numberline {8}{\ignorespaces ผลการเปรียบเทียบโมเดลตรวจจับใบหน้าและผลอ้างอิงแบบจำลอง YOLO ทุกขนาด}}{44}{table.caption.40}%
-\contentsline {table}{\numberline {9}{\ignorespaces ผลแบบจำลอง YOLO บน COCO ที่ความละเอียด 640 พิกเซล}}{45}{table.4.9}%
+\contentsline {table}{\numberline {7}{\ignorespaces ความก้าวหน้าของระบบในรอบปัจจุบัน}}{43}{table.4.7}%
+\contentsline {table}{\numberline {8}{\ignorespaces ผลการเปรียบเทียบโมเดลตรวจจับใบหน้าและผลอ้างอิงแบบจำลอง YOLO ทุกขนาด}}{45}{table.caption.41}%
+\contentsline {table}{\numberline {9}{\ignorespaces ผลแบบจำลอง YOLO บน COCO ที่ความละเอียด 640 พิกเซล}}{46}{table.4.9}%
 \addvspace {10\p@ }
-\contentsline {table}{\numberline {10}{\ignorespaces ปัญหา อุปสรรค และแนวทางแก้ไข}}{47}{table.caption.41}%
-\contentsline {table}{\numberline {11}{\ignorespaces รายการ API หลักของ Blur System}}{53}{table.caption.43}%
+\contentsline {table}{\numberline {10}{\ignorespaces ปัญหา อุปสรรค และแนวทางแก้ไข}}{48}{table.caption.42}%
+\contentsline {table}{\numberline {11}{\ignorespaces รายการ API หลักของ Blur System}}{54}{table.caption.44}%

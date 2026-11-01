@@ -183,10 +183,19 @@ manual\_blur\_boxes & พิกัด ขนาด เฟรมเริ่ม�
 
 \subsection{ส่วนติดต่อผู้ใช้ของ Livestream}
 
-ส่วน Livestream เพิ่มการทดสอบกล้องแบบเวลาจริง โดยผู้ใช้สามารถเลือกตระกูลและขนาดของแบบจำลอง เลือกโหมด \textit{Blur everyone}, \textit{Blur selected person} หรือ \textit{Everyone except selected} และเลือกเทคนิค Gaussian Blur, Pixelate หรือ Black Box พร้อมปรับระดับความเข้มได้ นอกจากนี้ยังรองรับการเลือกบุคคลหลายรายและยกเลิกการเลือกโดยกดปุ่มเดิมซ้ำ
+ส่วน Livestream เพิ่มการทดสอบกล้องแบบเวลาจริง โดยผู้ใช้สามารถเลือกตระกูลและขนาดของแบบจำลอง เลือกโหมด \textit{Blur everyone}, \textit{Blur selected person} หรือ \textit{Everyone except selected} และเลือกเทคนิค Gaussian Blur, Pixelate หรือ Black Box พร้อมปรับระดับความเข้มได้ นอกจากนี้ยังรองรับการเลือกบุคคลหลายรายและยกเลิกการเลือกโดยกดปุ่มเดิมซ้ำ ดังภาพที่ \ref{fig:demo-livestream}
 
 การแสดงผลแยกภาพต้นฉบับออกจากภาพที่เรนเดอร์บน Canvas เพื่อป้องกันการนำภาพที่เบลอแล้วกลับมาเบลอซ้ำ ส่วนการติดตามใช้ Person ID จาก session ร่วมกับ IoU และการกรองตำแหน่ง ทำให้บุคคลที่ออกจากเฟรมชั่วคราวสามารถกลับมาเป็นบุคคลเดิมได้โดยไม่ต้องเลือกใหม่ แผนภาพที่เกี่ยวข้องแสดงในภาพที่ \ref{fig:live-swimlane}, \ref{fig:live-architecture}, \ref{fig:live-activity} และ \ref{fig:live-sequence}
 
+\begin{figure}[H]
+\centering
+\reportscreenshot{images-progress/livestreampic.jpg}
+\caption{หน้าจอส่วน Livestream}
+\label{fig:demo-livestream}
+\figuredescription{fig:demo-livestream}{เป็นหน้าจอการตรวจจับและปกปิดใบหน้าแบบ Real-time โดยที่ผู้ใช้สามารถเลือกบุคคลที่ต้องการเบลอหรือยกเว้นได้}
+\end{figure}
+
+\clearpage
 \section{การพัฒนาและการปรับปรุงจากภาคการศึกษาก่อนหน้า}
 
 ตารางที่ \ref{tab:progress-update} แสดงความก้าวหน้าเปรียบเทียบกับสถานะในรายงานเดิม
