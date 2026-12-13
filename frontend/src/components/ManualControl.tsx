@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { ManualBlurBox, PreviewFrame, EnginePreset, Video } from '../lib/types';
-import { Trash2, Shield, Save, ArrowLeft, Layers, Square, Clock, Sparkles, Loader2 } from 'lucide-react';
+import { Trash2, Shield, ArrowLeft, Clock, Loader2, ChevronLeft, ChevronRight, Square, Layers } from 'lucide-react';
 import { saveManualBlurBoxes } from '../lib/api';
 
 // ─── Engine Preset Config ─────────────────────────────────────────────────────
@@ -276,6 +276,7 @@ export default function ManualControl({ videoId, videoInfo, previewFrames, onSav
   const [resizeState, setResizeState] = useState<{ id: number; handle: string; startX: number; startY: number; initBox: ManualBlurBox } | null>(null);
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [currentFrame, setCurrentFrame] = useState(previewFrames[0]?.frame_number ?? 0);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -285,6 +286,27 @@ export default function ManualControl({ videoId, videoInfo, previewFrames, onSav
   const duration = videoInfo?.duration_seconds ?? 0;
   const fps = videoInfo?.fps ?? 30;
   const totalFrames = videoInfo?.total_frames ?? Math.round(duration * fps);
+  const lastFrame = Math.max(0, totalFrames - 1);
+
+  useEffect(() => {
+    setCurrentFrame(previewFrames[0]?.frame_number ?? 0);
+  }, [videoId, previewFrames]);
+
+  useEffect(() => {
+    const handleFrameKeys = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest('input, textarea, select')) return;
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        setCurrentFrame(frame => Math.max(0, frame - 1));
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        setCurrentFrame(frame => Math.min(lastFrame, frame + 1));
+      }
+    };
+    window.addEventListener('keydown', handleFrameKeys);
+    return () => window.removeEventListener('keydown', handleFrameKeys);
+  }, [lastFrame]);
 
   const updateImageScale = () => {
     if (!imgRef.current) return;
@@ -425,10 +447,11 @@ export default function ManualControl({ videoId, videoInfo, previewFrames, onSav
         {/* Canvas */}
         <div className="flex-1 bg-slate-100 rounded-3xl p-4 md:p-6 flex items-center justify-center overflow-hidden select-none min-w-0">
           {preview ? (
+            <>
             <div ref={containerRef} className="relative cursor-crosshair touch-none shadow-2xl rounded-xl overflow-hidden w-full"
               onMouseDown={handlePointerDown} onMouseMove={handlePointerMove} onMouseUp={handlePointerUp} onMouseLeave={handlePointerUp}
               onTouchStart={handlePointerDown} onTouchMove={handlePointerMove} onTouchEnd={handlePointerUp}>
-              <img ref={imgRef} src={preview.thumbnail_url} alt="Preview frame" className="w-full h-auto pointer-events-none block" draggable={false} onLoad={updateImageScale} />
+              <img ref={imgRef} src={currentFrame === preview.frame_number ? preview.thumbnail_url : `/api/thumbnail/${videoId}/${currentFrame}`} alt={`Video frame ${currentFrame + 1}`} className="w-full h-auto pointer-events-none block" draggable={false} onLoad={updateImageScale} />
 
               {boxes.map(box => {
                 const eng = ENGINE_OPTIONS.find(o => o.id === (box.engine_preset ?? 'gaussian'))!;
@@ -450,15 +473,15 @@ export default function ManualControl({ videoId, videoInfo, previewFrames, onSav
                       <div className="absolute bottom-1 left-1 bg-green-500/80 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full pointer-events-none leading-tight z-10">🎯 Tracking</div>
                     )}
                     <div className="absolute inset-0 cursor-move"
-                      onMouseDown={e => { e.stopPropagation(); setDragState({ id: box.id!, startX: e.clientX, startY: e.clientY, initX: box.x, initY: box.y }); }}
-                      onTouchStart={e => { e.stopPropagation(); setDragState({ id: box.id!, startX: e.touches[0].clientX, startY: e.touches[0].clientY, initX: box.x, initY: box.y }); }} />
+                      onMouseDown={e => { e.stopPropagation(); const coords = getRelativeCoords(e); setDragState({ id: box.id!, startX: coords.x, startY: coords.y, initX: box.x, initY: box.y }); }}
+                      onTouchStart={e => { e.stopPropagation(); const coords = getRelativeCoords(e); setDragState({ id: box.id!, startX: coords.x, startY: coords.y, initX: box.x, initY: box.y }); }} />
                     <button className="absolute -top-3 -right-3 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity z-10 hover:bg-red-600 shadow-md"
                       onClick={e => { e.stopPropagation(); deleteBox(box.id!); }} title="Delete box"><Trash2 className="w-3 h-3" /></button>
                     {(['nw', 'ne', 'sw', 'se'] as const).map(handle => (
                       <div key={handle} className="absolute w-3 h-3 bg-white border-2 border-indigo-500 rounded-full z-10"
                         style={{ cursor: `${handle}-resize`, top: handle.includes('n') ? -6 : 'auto', bottom: handle.includes('s') ? -6 : 'auto', left: handle.includes('w') ? -6 : 'auto', right: handle.includes('e') ? -6 : 'auto' }}
-                        onMouseDown={e => { e.stopPropagation(); setResizeState({ id: box.id!, handle, startX: e.clientX, startY: e.clientY, initBox: { ...box } }); }}
-                        onTouchStart={e => { e.stopPropagation(); setResizeState({ id: box.id!, handle, startX: e.touches[0].clientX, startY: e.touches[0].clientY, initBox: { ...box } }); }} />
+                        onMouseDown={e => { e.stopPropagation(); const coords = getRelativeCoords(e); setResizeState({ id: box.id!, handle, startX: coords.x, startY: coords.y, initBox: { ...box } }); }}
+                        onTouchStart={e => { e.stopPropagation(); const coords = getRelativeCoords(e); setResizeState({ id: box.id!, handle, startX: coords.x, startY: coords.y, initBox: { ...box } }); }} />
                     ))}
                   </div>
                 );
@@ -469,6 +492,7 @@ export default function ManualControl({ videoId, videoInfo, previewFrames, onSav
                   style={{ left: currentBox.x, top: currentBox.y, width: currentBox.width, height: currentBox.height, ...activeEngineOpt.previewStyle }} />
               )}
             </div>
+            </>
           ) : (
             <div className="w-full aspect-video flex items-center justify-center text-slate-400 font-bold">Loading preview…</div>
           )}
@@ -584,7 +608,34 @@ export default function ManualControl({ videoId, videoInfo, previewFrames, onSav
           <div className="flex items-center gap-2 mb-3">
             <Clock className="w-4 h-4 text-slate-400" />
             <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Timeline</p>
+            <div className="flex items-center gap-2 ml-4">
+              <button type="button" onClick={() => setCurrentFrame(frame => Math.max(0, frame - 1))} disabled={currentFrame <= 0}
+                className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed" aria-label="Previous frame">
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="min-w-32 text-center text-[10px] font-bold text-slate-600">Frame {currentFrame + 1} / {totalFrames} · {fmtTime(currentFrame / fps)}</span>
+              <button type="button" onClick={() => setCurrentFrame(frame => Math.min(lastFrame, frame + 1))} disabled={currentFrame >= lastFrame}
+                className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed" aria-label="Next frame">
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
             <span className="ml-auto text-[10px] font-bold text-slate-400">{fmtTime(duration)} total</span>
+          </div>
+
+          <div className="flex items-center gap-3 mb-3">
+            <span className="text-[10px] font-bold text-slate-400 whitespace-nowrap">Frame {currentFrame + 1}</span>
+            <input
+              type="range"
+              min={0}
+              max={lastFrame}
+              step={1}
+              value={currentFrame}
+              onChange={event => setCurrentFrame(Number(event.target.value))}
+              disabled={lastFrame === 0}
+              aria-label="Select video frame"
+              className="w-full h-2 accent-indigo-600 cursor-pointer disabled:cursor-not-allowed"
+            />
+            <span className="text-[10px] font-bold text-slate-400 whitespace-nowrap">{lastFrame + 1}</span>
           </div>
 
           {/* Ruler */}

@@ -27,7 +27,7 @@ import { AppStep, Video, PreviewFrame, DetectedPerson, TimelineEntry, BlurType }
 import * as api from '../lib/api';
 import { loadClientModel, runVideoDetection } from '../lib/clientOnnxInference';
 
-import { Shield, ArrowRight, ArrowLeft, RefreshCcw, Scan, Sparkles, Maximize, PenTool, UserX, CreditCard } from 'lucide-react';
+import { Shield, ArrowRight, ArrowLeft, RefreshCcw, Scan, Sparkles, Maximize, PenTool } from 'lucide-react';
 
 function BlurApp() {
   const { addToast } = useToast();
@@ -59,6 +59,8 @@ function BlurApp() {
 
   // UI States
   const [isLoading, setIsLoading] = useState(false);
+  const [isHowToOpen, setIsHowToOpen] = useState(false);
+  const [menuGuideIndex, setMenuGuideIndex] = useState(0);
   const [detectionProgress, setDetectionProgress] = useState({ progress: 0, status: '' });
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
 
@@ -139,7 +141,7 @@ function BlurApp() {
         setDetectionProgress({ progress: 0, status: 'Detecting faces on your GPU…' });
 
         const frameResults = await runVideoDetection(
-          localVideoFile, videoInfo.fps, videoInfo.total_frames, 5, 0.25,
+          localVideoFile, videoInfo.fps, videoInfo.total_frames, 2, 0.22,
           (pct) => setDetectionProgress({ progress: pct, status: `Detecting on your GPU… ${pct}%` }),
         );
 
@@ -175,7 +177,7 @@ function BlurApp() {
         setDetectionProgress({ progress: 0, status: 'Detecting faces on your GPU…' });
 
         const frameResults = await runVideoDetection(
-          localVideoFile, videoInfo.fps, videoInfo.total_frames, 5, 0.25,
+          localVideoFile, videoInfo.fps, videoInfo.total_frames, 2, 0.22,
           (pct) => setDetectionProgress({ progress: pct, status: `Detecting on your GPU… ${pct}%` }),
         );
 
@@ -397,40 +399,73 @@ function BlurApp() {
                 <VideoUpload onUpload={handleUpload} isLoading={isLoading} />
               </div>
 
-              {/* Features Section */}
-              <div className="w-full max-w-[1200px] mt-32 px-4 pb-20">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-                  <div className="bg-white p-10 rounded-[3rem] shadow-xl shadow-blue-900/5 hover:-translate-y-2 transition-transform duration-500">
-                    <div className="w-16 h-16 rounded-3xl bg-blue-50/50 flex items-center justify-center mb-8 shadow-sm shadow-blue-100/50">
-                      <UserX className="w-7 h-7 text-blue-600" />
-                    </div>
-                    <h3 className="text-xl font-black text-slate-800 mb-4 tracking-tight">FULL AUTO-ANONYMIZE</h3>
-                    <p className="text-slate-400 font-bold text-sm leading-relaxed">
-                      One-click processing for rapid identity protection across large datasets.
-                    </p>
-                  </div>
+              <section className="w-full max-w-[1200px] mt-20 px-4" aria-labelledby="workflow-title">
+                <div className="mb-8 text-center">
+                  <p className="text-xs font-black uppercase tracking-[0.25em] text-blue-600">Getting started</p>
+                  <h2 id="workflow-title" className="mt-3 text-3xl md:text-4xl font-black tracking-tight text-slate-900">Four steps to a private video</h2>
+                </div>
+                <div className="space-y-5 md:space-y-7">
+                  <article className="grid grid-cols-1 md:grid-cols-[0.85fr_1.15fr] items-center gap-6 md:gap-12 rounded-[2rem] border border-blue-100 bg-gradient-to-br from-white to-blue-50/70 p-7 md:p-10 shadow-sm">
+                    <div><span className="text-sm font-black tracking-[0.2em] text-blue-500">01 / START HERE</span><h3 className="mt-3 text-4xl md:text-5xl font-black tracking-tight text-slate-900">Upload</h3></div>
+                    <p className="text-base md:text-lg leading-relaxed text-slate-600">Choose an image or video. BlurSystem prepares a preview, then takes you to the tool menu.</p>
+                  </article>
 
-                  <div className="bg-white p-10 rounded-[3rem] shadow-xl shadow-blue-900/5 hover:-translate-y-2 transition-transform duration-500">
-                    <div className="w-16 h-16 rounded-3xl bg-blue-50/50 flex items-center justify-center mb-8 shadow-sm shadow-blue-100/50">
-                      <Shield className="w-7 h-7 text-blue-600" />
+                  <article className="grid grid-cols-1 md:grid-cols-[0.85fr_1.15fr] items-center gap-6 md:gap-12 rounded-[2rem] border border-teal-100 bg-gradient-to-br from-white to-teal-50/70 p-7 md:p-10 shadow-sm">
+                    <div><span className="text-sm font-black tracking-[0.2em] text-teal-600">02 / PICK YOUR WORKFLOW</span><h3 className="mt-3 text-4xl md:text-5xl font-black tracking-tight text-slate-900">Choose a tool</h3><p className="mt-3 text-slate-600">Browse the three options:</p></div>
+                    <div className="rounded-2xl border border-white bg-white/80 p-5 shadow-sm" aria-live="polite">
+                      {[
+                        { title: 'AI-Auto-Blur', label: 'AUTOMATIC', text: 'Detect and blur all detected faces with minimal setup.' },
+                        { title: 'Detect & Select', label: 'CHOOSE PEOPLE', text: 'Review detected identities and choose which people to blur.' },
+                        { title: 'Manual Control', label: 'DRAW YOURSELF', text: 'Draw blur boxes over faces or objects and set when they appear.' },
+                      ].map((menu, index) => index === menuGuideIndex && (
+                        <div key={menu.title} className="min-h-32">
+                          <span className="text-xs font-black tracking-[0.2em] text-teal-600">{menu.label} · {index + 1} OF 3</span>
+                          <h4 className="mt-2 text-2xl font-black text-slate-900">{menu.title}</h4>
+                          <p className="mt-2 text-sm md:text-base leading-relaxed text-slate-600">{menu.text}</p>
+                        </div>
+                      ))}
+                      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
+                        <button type="button" onClick={() => setMenuGuideIndex(index => (index + 2) % 3)} aria-label="Previous tool" className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 text-slate-600 transition hover:bg-teal-50"><ArrowLeft className="h-4 w-4" /></button>
+                        <div className="flex items-center gap-2">{[0, 1, 2].map(index => <button type="button" key={index} aria-label={`Show tool ${index + 1}`} onClick={() => setMenuGuideIndex(index)} className={`h-2.5 rounded-full transition-all ${index === menuGuideIndex ? 'w-7 bg-teal-600' : 'w-2.5 bg-slate-300 hover:bg-teal-300'}`} />)}</div>
+                        <button type="button" onClick={() => setMenuGuideIndex(index => (index + 1) % 3)} aria-label="Next tool" className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 text-slate-600 transition hover:bg-teal-50"><ArrowRight className="h-4 w-4" /></button>
+                      </div>
                     </div>
-                    <h3 className="text-xl font-black text-slate-800 mb-4 tracking-tight">DYNAMIC INTENSITY</h3>
-                    <p className="text-slate-400 font-bold text-sm leading-relaxed">
-                      Adjust blur strength from subtle to absolute to meet your specific legal requirements.
-                    </p>
-                  </div>
+                  </article>
 
-                  <div className="bg-white p-10 rounded-[3rem] shadow-xl shadow-blue-900/5 hover:-translate-y-2 transition-transform duration-500">
-                    <div className="w-16 h-16 rounded-3xl bg-blue-50/50 flex items-center justify-center mb-8 shadow-sm shadow-blue-100/50">
-                      <CreditCard className="w-7 h-7 text-blue-600" />
+                  <article className="grid grid-cols-1 md:grid-cols-[0.85fr_1.15fr] items-center gap-6 md:gap-12 rounded-[2rem] border border-indigo-100 bg-gradient-to-br from-white to-indigo-50/70 p-7 md:p-10 shadow-sm">
+                    <div><span className="text-sm font-black tracking-[0.2em] text-indigo-600">03 / CHECK THE RESULT</span><h3 className="mt-3 text-4xl md:text-5xl font-black tracking-tight text-slate-900">Review &amp; render</h3></div>
+                    <p className="text-base md:text-lg leading-relaxed text-slate-600">Play the preview and inspect every scene. Choose a render effect—Gaussian blur, pixelation, or black box—and adjust its strength.</p>
+                  </article>
+
+                  <article className="grid grid-cols-1 md:grid-cols-[0.85fr_1.15fr] items-center gap-6 md:gap-12 rounded-[2rem] border border-violet-100 bg-gradient-to-br from-white to-violet-50/70 p-7 md:p-10 shadow-sm">
+                    <div><span className="text-sm font-black tracking-[0.2em] text-violet-600">04 / FINISH</span><h3 className="mt-3 text-4xl md:text-5xl font-black tracking-tight text-slate-900">Export</h3></div>
+                    <p className="text-base md:text-lg leading-relaxed text-slate-600">When you are satisfied with the preview, export and download your protected image or video.</p>
+                  </article>
+                </div>
+                <p className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm leading-relaxed text-amber-900"><strong>Check before exporting:</strong> AI can miss faces or sensitive areas. Review the rendered preview and add any missed blur areas yourself with Manual Control.</p>
+              </section>
+
+              {/* Feature cards */}
+              <div className="w-full max-w-[1200px] mt-28 px-4">
+                <div className="text-center mb-10">
+                  <p className="text-blue-600 text-xs font-black tracking-[0.25em] uppercase">Privacy, your way</p>
+                  <h2 className="text-3xl md:text-4xl font-black text-slate-800 tracking-tight mt-3">One workspace. Three ways to protect.</h2>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  {[
+                    { icon: Sparkles, title: 'Full Auto-Blur', text: 'Detect and blur every face automatically for fast, hands-off protection.', iconClass: 'bg-blue-50 text-blue-600' },
+                    { icon: Shield, title: 'Selective Privacy', text: 'Choose which detected people should be blurred and which can remain visible.', iconClass: 'bg-teal-50 text-teal-600' },
+                    { icon: PenTool, title: 'Manual Redaction', text: 'Draw custom blur regions over faces, objects, or other sensitive details.', iconClass: 'bg-indigo-50 text-indigo-600' },
+                  ].map(({ icon: Icon, title, text, iconClass }) => (
+                    <div key={title} className="group rounded-[2rem] border border-white bg-white/80 p-7 md:p-8 shadow-lg shadow-slate-900/5 backdrop-blur transition-all duration-300 hover:-translate-y-1 hover:shadow-xl">
+                      <div className={`mb-6 flex h-12 w-12 items-center justify-center rounded-2xl ${iconClass}`}><Icon className="h-6 w-6" /></div>
+                      <h3 className="text-lg font-black text-slate-800">{title}</h3>
+                      <p className="mt-3 text-sm leading-relaxed text-slate-500">{text}</p>
                     </div>
-                    <h3 className="text-xl font-black text-slate-800 mb-4 tracking-tight">SELECTIVE PRIVACY</h3>
-                    <p className="text-slate-400 font-bold text-sm leading-relaxed">
-                      Review detected identities and choose specifically who to keep or protect.
-                    </p>
-                  </div>
+                  ))}
                 </div>
               </div>
+
             </div>
           )}
 
@@ -497,7 +532,10 @@ function BlurApp() {
                 {/* Right Side: Tools */}
                 <div className="pl-0 lg:pl-4">
                   <h2 className="text-[2.5rem] font-black text-slate-800 tracking-tight leading-none mb-1">TOOLS</h2>
-                  <p className="text-slate-500 font-medium mb-8">Configuration</p>
+                  <div className="flex items-center justify-between mb-8">
+                    <p className="text-slate-500 font-medium">Choose how to protect your media.</p>
+                    <button type="button" onClick={() => setIsHowToOpen(true)} className="text-sm font-bold text-blue-600 hover:text-blue-800">Explain the 3 tools</button>
+                  </div>
 
                   <div className="space-y-6">
                     {/* AI Auto-Blur */}
@@ -940,6 +978,31 @@ function BlurApp() {
         person={activePerson}
         entries={timelineEntries}
       />
+
+      {isHowToOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm" onMouseDown={event => { if (event.target === event.currentTarget) setIsHowToOpen(false); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="how-to-title" className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl md:p-9">
+            <div className="flex items-start justify-between gap-4">
+              <div><p className="text-xs font-black uppercase tracking-[0.2em] text-blue-600">Upload → choose a tool → review → export</p><h2 id="how-to-title" className="mt-2 text-3xl font-black text-slate-900">How to use BlurSystem</h2></div>
+              <button type="button" onClick={() => setIsHowToOpen(false)} aria-label="Close guide" className="rounded-full px-3 py-1 text-2xl leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-700">×</button>
+            </div>
+            <div className="mt-7 space-y-4">
+              <article className="rounded-2xl bg-blue-50 p-5"><h3 className="text-lg font-black text-blue-800">AI-Auto-Blur</h3><p className="mt-2 text-sm leading-relaxed text-slate-700">Automatically detects faces and blurs all detected people. Choose this for the fastest, hands-off workflow.</p></article>
+              <article className="rounded-2xl bg-teal-50 p-5"><h3 className="text-lg font-black text-teal-800">Detect&amp;Select</h3><p className="mt-2 text-sm leading-relaxed text-slate-700">Detects and groups faces by identity so you can choose which people to blur and which to leave visible.</p></article>
+              <article className="rounded-2xl bg-indigo-50 p-5"><h3 className="text-lg font-black text-indigo-800">Manual Control</h3><p className="mt-2 text-sm leading-relaxed text-slate-700">Draw a blur box over a face or any object, set the time range, and optionally track it as it moves. Use frame stepping for precise placement.</p></article>
+            </div>
+            <div className="mt-5 rounded-2xl border border-slate-200 p-5">
+              <h3 className="font-black text-slate-800">Preview and export</h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">After choosing a tool, review the rendered preview before exporting. Pick a render effect such as Gaussian blur, pixelation, or a black box; Manual Control also offers frosted glass.</p>
+            </div>
+            <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+              <h3 className="font-black text-amber-900">Privacy check</h3>
+              <p className="mt-2 text-sm leading-relaxed text-amber-900">AI may miss a face or sensitive area. Always inspect the preview. If anything is missed, return to Manual Control and add a blur box yourself before exporting.</p>
+            </div>
+            <div className="mt-6 flex justify-end"><button type="button" onClick={() => setIsHowToOpen(false)} className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-700">Got it</button></div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
@@ -957,7 +1020,7 @@ function MainContent() {
   }
 
   if (tab === 'webcam') {
-    return <WebcamTest />;
+    return <WebcamTest outputOnly={searchParams.get('output') === '1'} />;
   }
 
   if (tab === 'login') {

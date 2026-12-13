@@ -7,6 +7,57 @@ from concurrent.futures import ThreadPoolExecutor
 
 class RenderingService:
     @staticmethod
+    def _complete_face_data(face_data_by_frame: dict[int, list[dict]], max_gap: int = 60) -> dict[int, list[dict]]:
+        """Fill short missing-frame gaps between observations of one identity."""
+        completed = {int(frame): list(faces) for frame, faces in face_data_by_frame.items()}
+        by_identity: dict[int, list[tuple[int, dict]]] = {}
+        for frame, faces in completed.items():
+            for face in faces:
+                identity_id = face.get("identity_id")
+                if identity_id is not None and "bbox" in face:
+                    by_identity.setdefault(identity_id, []).append((frame, face))
+
+        for identity_id, observations in by_identity.items():
+            observations.sort(key=lambda item: item[0])
+            existing = {frame for frame, _ in observations}
+            for (previous_frame, previous), (next_frame, following) in zip(observations, observations[1:]):
+                gap = next_frame - previous_frame - 1
+                if gap <= 0 or gap > max_gap:
+                    continue
+                a, b = previous["bbox"], following["bbox"]
+                for step in range(1, gap + 1):
+                    frame = previous_frame + step
+                    if frame in existing:
+                        continue
+                    ratio = step / (gap + 1)
+                    completed.setdefault(frame, []).append({
+                        "identity_id": identity_id,
+                        "bbox": {
+                            "x1": round(a["x1"] + (b["x1"] - a["x1"]) * ratio),
+                            "y1": round(a["y1"] + (b["y1"] - a["y1"]) * ratio),
+                            "x2": round(a["x2"] + (b["x2"] - a["x2"]) * ratio),
+                            "y2": round(a["y2"] + (b["y2"] - a["y2"]) * ratio),
+                        },
+                    })
+                    existing.add(frame)
+        return completed
+
+    @staticmethod
+    def _face_region(bbox: dict, frame_width: int, frame_height: int, uncertainty: float = 0.0) -> dict:
+        """Expand detector boxes slightly so the whole face is protected."""
+        x1, y1 = float(bbox.get("x1", 0)), float(bbox.get("y1", 0))
+        x2, y2 = float(bbox.get("x2", 0)), float(bbox.get("y2", 0))
+        width, height = max(1.0, x2 - x1), max(1.0, y2 - y1)
+        uncertainty = float(np.clip(uncertainty, 0.0, 1.0))
+        pad_x, pad_y = width * (0.12 + 0.18 * uncertainty), height * (0.18 + 0.27 * uncertainty)
+        return {
+            "x1": max(0, int(x1 - pad_x)),
+            "y1": max(0, int(y1 - pad_y)),
+            "x2": min(frame_width, int(x2 + pad_x)),
+            "y2": min(frame_height, int(y2 + pad_y)),
+        }
+
+    @staticmethod
     def apply_effect_to_frame(frame: np.ndarray, regions: list[dict], blur_type: str = 'gaussian', blur_strength: int = 51, sticker_img: np.ndarray = None) -> np.ndarray:
         """
         Applies blur/effect to specified regions in a frame.
@@ -165,6 +216,7 @@ class RenderingService:
                 sticker_img = cv2.imdecode(img_array, cv2.IMREAD_UNCHANGED)
             except Exception as e:
                 print(f"Sticker decode error: {e}")
+        face_data_by_frame = RenderingService._complete_face_data(face_data_by_frame)
         ext = input_path.split('.')[-1].lower()
         is_image = ext in ['jpg', 'jpeg', 'png', 'webp']
 
@@ -179,7 +231,7 @@ class RenderingService:
                 identity_id = face.get("identity_id")
                 should_blur = identity_blur_map.get(identity_id, True) if identity_id else True
                 if should_blur and "bbox" in face:
-                    regions_to_blur.append(face["bbox"])
+                    regions_to_blur.append(RenderingService._face_region(face["bbox"], img.shape[1], img.shape[0], face.get("uncertainty", 0.0)))
                     
             for mb in (manual_boxes or []):
                 regions_to_blur.append({
@@ -242,7 +294,7 @@ class RenderingService:
                 should_blur = identity_blur_map.get(identity_id, True) if identity_id else True
                 
                 if should_blur and "bbox" in face:
-                    regions_to_blur.append(face["bbox"])
+                    regions_to_blur.append(RenderingService._face_region(face["bbox"], width, height, face.get("uncertainty", 0.0)))
                     
             # Process manual boxes for current frame
             for i, mb in enumerate(manual_boxes):

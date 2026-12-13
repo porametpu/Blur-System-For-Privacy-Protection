@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Camera, CameraOff, RefreshCw, ShieldCheck, Copy, Check } from 'lucide-react';
 
 type Detection = { bbox: { x1: number; y1: number; x2: number; y2: number }; confidence: number; person_id?: number };
 type TrackedDetection = Detection & { trackId: number; missed: number };
@@ -18,7 +18,7 @@ const iou = (a: Detection['bbox'], b: Detection['bbox']) => {
   return intersection / Math.max(1, areaA + areaB - intersection);
 };
 
-export default function WebcamTest() {
+export default function WebcamTest({ outputOnly = false }: { outputOnly?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement>(null);
   const sourceCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -48,12 +48,17 @@ export default function WebcamTest() {
   const [selectedSize, setSelectedSize] = useState('n');
   const [modelLoading, setModelLoading] = useState(false);
   const [lastStatus, setLastStatus] = useState('');
+  const [outputReady, setOutputReady] = useState(false);
+  const [obsLinkCopied, setObsLinkCopied] = useState(false);
 
   useEffect(() => {
     selectedTrackIdsRef.current = selectedTrackIds;
   }, [selectedTrackIds]);
 
-  const familyOptions = ['YOLOv8', 'YOLO11', 'YOLO26', 'YuNet', 'RetinaFace'];
+  // Livestream keeps only the models validated for stable real-time face
+  // boxes. Image/video detection and the Settings page still expose the full
+  // model catalog.
+  const familyOptions = ['YOLO26', 'YuNet', 'RetinaFace'];
   const sizeOptions = ['n', 's', 'm', 'l', 'x'];
 
   const modelKeyFor = (family: string, size: string) => {
@@ -68,7 +73,13 @@ export default function WebcamTest() {
       .then(res => res.ok ? res.json() : Promise.reject(new Error('Could not load models')))
       .then(data => {
         const available = (data.models || []).filter((model: ModelOption) => model.available);
-        const initialModel = data.current_model || available[0]?.key || '';
+        const liveFallback = available.find((model: ModelOption) => model.key === 'yolo26n')
+          || available.find((model: ModelOption) => model.key === 'yunet')
+          || available.find((model: ModelOption) => model.key === 'retinaface')
+          || available[0];
+        const current = data.current_model ? available.find((model: ModelOption) => model.key === data.current_model) : undefined;
+        const currentAllowed = current && familyOptions.includes(current.family) || current?.key === 'yunet' || current?.key === 'retinaface';
+        const initialModel = currentAllowed ? current!.key : liveFallback?.key || '';
         const initial = available.find((model: ModelOption) => model.key === initialModel);
         setModels(available); setSelectedModel(initialModel);
         setSelectedFamily(initial?.key === 'yunet' ? 'YuNet' : initial?.key === 'retinaface' ? 'RetinaFace' : initial?.family || 'YOLO26');
@@ -168,7 +179,12 @@ export default function WebcamTest() {
     ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
     tracksRef.current.forEach(track => {
       if (!shouldBlurTrack(track.trackId)) return;
-      const b = track.bbox; const padX = Math.round((b.x2 - b.x1) * 0.12); const padY = Math.round((b.y2 - b.y1) * 0.18);
+      const b = track.bbox;
+      // Face detectors often return only the central facial landmarks. Use a
+      // privacy-first margin so forehead, cheeks, ears, and chin remain
+      // covered in low light or partial-occlusion scenes.
+      const padX = blurEffect === 'black' ? 0 : Math.max(8, Math.round((b.x2 - b.x1) * 0.28));
+      const padY = blurEffect === 'black' ? 0 : Math.max(10, Math.round((b.y2 - b.y1) * 0.34));
       const x = Math.max(0, b.x1 - padX); const y = Math.max(0, b.y1 - padY);
       const x2 = Math.min(canvas.width, b.x2 + padX); const y2 = Math.min(canvas.height, b.y2 + padY);
       const width = x2 - x; const height = y2 - y;
@@ -213,16 +229,16 @@ export default function WebcamTest() {
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
     canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
     try {
-      const res = await fetch('/api/webcam-detect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: canvas.toDataURL('image/jpeg', 0.72), model: selectedModel || undefined, session_id: sessionIdRef.current }) });
+      const res = await fetch('/api/webcam-detect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: canvas.toDataURL('image/jpeg', 0.9), model: selectedModel || undefined, session_id: sessionIdRef.current }) });
       const data = await res.json(); if (!res.ok) throw new Error(data.detail || data.error || 'Detection request failed');
-      updateTracks(data.detections || []); setLatency(data.latency_ms || 0); setLastStatus(`Live · ${data.model || selectedModel || 'default'}`);
-    } catch (e: unknown) { setError(e instanceof Error ? e.message : 'Webcam detection failed'); }
+      updateTracks(data.detections || []); setLatency(data.latency_ms || 0); setLastStatus(`Live · ${data.model || selectedModel || 'default'}`); setOutputReady(true);
+    } catch (e: unknown) { setOutputReady(false); setError(e instanceof Error ? e.message : 'Webcam detection failed'); }
     finally { busyRef.current = false; }
   }, [selectedModel, updateTracks]);
 
   const liveLoop = useCallback((timestamp: number) => {
     if (!running) return;
-    if (timestamp - lastFrameRef.current >= 1000 / 12) { lastFrameRef.current = timestamp; void detectFrame(); }
+    if (timestamp - lastFrameRef.current >= 1000 / 18) { lastFrameRef.current = timestamp; void detectFrame(); }
     detectionAnimationRef.current = requestAnimationFrame(liveLoop);
   }, [detectFrame, running]);
 
@@ -240,7 +256,7 @@ export default function WebcamTest() {
     if (detectionAnimationRef.current) cancelAnimationFrame(detectionAnimationRef.current); if (renderAnimationRef.current) cancelAnimationFrame(renderAnimationRef.current);
     streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-    tracksRef.current = []; setRunning(false); setDetections([]); setSelectedTrackIds(new Set());
+    tracksRef.current = []; setRunning(false); setDetections([]); setSelectedTrackIds(new Set()); setOutputReady(false);
   }, []);
 
   const handleModelChange = async (model: string) => {
@@ -252,7 +268,7 @@ export default function WebcamTest() {
     finally { setModelLoading(false); }
   };
 
-  const startCamera = async () => {
+  const startCamera = useCallback(async () => {
     setError(null);
     if (!window.isSecureContext) { setError('Camera access requires HTTPS or localhost.'); return; }
     if (!navigator.mediaDevices?.getUserMedia) { setError('Camera access is unavailable. Check Safari permissions and use localhost/HTTPS.'); return; }
@@ -261,20 +277,63 @@ export default function WebcamTest() {
       streamRef.current = stream; if (!videoRef.current) return;
       videoRef.current.srcObject = stream; await videoRef.current.play(); setRunning(true);
     } catch (e: unknown) { const cameraError = e as DOMException; setError(cameraError.name === 'NotAllowedError' ? 'Camera permission was denied.' : cameraError.message || 'Could not access the camera.'); }
+  }, []);
+
+  const copyObsBrowserUrl = async () => {
+    const url = `${window.location.origin}/?tab=webcam&output=1`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setObsLinkCopied(true);
+      window.setTimeout(() => setObsLinkCopied(false), 2000);
+    } catch {
+      setError('Could not copy the OBS link. Copy it directly from the address bar: ' + url);
+    }
   };
+
+  useEffect(() => {
+    if (outputOnly) void startCamera();
+  }, [outputOnly, startCamera]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
 
   const visibleTracks = detections.filter(d => d.missed === 0);
+
+  if (outputOnly) {
+    return (
+      <div className="fixed inset-0 z-[9999] overflow-hidden bg-black">
+        <video ref={videoRef} muted playsInline className="hidden" />
+        <canvas ref={displayCanvasRef} className="h-full w-full object-contain" />
+        <canvas ref={sourceCanvasRef} className="hidden" /><canvas ref={captureCanvasRef} className="hidden" />
+        {(!running || !outputReady) && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-950 px-6 text-center text-white">
+            <Camera className="h-10 w-10 text-blue-400" />
+            <p className="text-lg font-bold">{error ? 'Camera or detection unavailable' : !running ? 'Starting camera…' : 'Waiting for a detection result…'}</p>
+            {error && <p className="max-w-lg text-sm text-white/70">{error} Use OBS Interact to grant camera access, then reload this source.</p>}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-5xl mx-auto py-8 w-full space-y-6">
       <div><h1 className="text-3xl font-black text-slate-800">Live Privacy Stream</h1><p className="text-slate-500 mt-1">Select who to blur in real time. Video frames are processed for this session and are not saved.</p></div>
+      <div className="flex flex-col gap-3 rounded-2xl border border-blue-100 bg-blue-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-sm font-black text-slate-800">Use in OBS Browser Source</p>
+          <p className="mt-1 break-all font-mono text-xs text-slate-600">/?tab=webcam&amp;output=1</p>
+        </div>
+        <button type="button" onClick={copyObsBrowserUrl} className="flex shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700">
+          {obsLinkCopied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+          {obsLinkCopied ? 'Copied' : 'Copy OBS link'}
+        </button>
+      </div>
       <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-5">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
           <aside className="space-y-4 rounded-2xl bg-slate-50 p-4">
             <div><p className="text-[10px] font-black uppercase tracking-widest text-blue-600">Live settings</p><p className="mt-1 text-xs text-slate-500">Configure detection and privacy.</p></div>
             <label className="block space-y-1"><span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Model family</span><select value={selectedFamily} onChange={e => { const family = e.target.value; setSelectedFamily(family); void handleModelChange(modelKeyFor(family, selectedSize)); }} disabled={modelLoading || models.length === 0} className="w-full rounded-xl border-2 border-white bg-white px-3 py-3 text-sm font-bold text-slate-700 shadow-sm disabled:opacity-50">{familyOptions.map(family => <option key={family}>{family}</option>)}</select></label>
-            {selectedFamily.startsWith('YOLO') && <label className="block space-y-1"><span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Model size</span><select value={selectedSize} disabled={modelLoading} onChange={e => { const size = e.target.value; setSelectedSize(size); void handleModelChange(modelKeyFor(selectedFamily, size)); }} className="w-full rounded-xl border-2 border-white bg-white px-3 py-3 text-sm font-bold text-slate-700 shadow-sm disabled:opacity-50">{sizeOptions.map(size => <option key={size}>{size.toUpperCase()} — {size === 'n' ? 'Fastest' : size === 'x' ? 'Most accurate' : 'Balanced'}</option>)}</select></label>}
+            {selectedFamily.startsWith('YOLO') && <label className="block space-y-1"><span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Model size</span><select value={selectedSize} disabled={modelLoading} onChange={e => { const size = e.target.value; setSelectedSize(size); void handleModelChange(modelKeyFor(selectedFamily, size)); }} className="w-full rounded-xl border-2 border-white bg-white px-3 py-3 text-sm font-bold text-slate-700 shadow-sm disabled:opacity-50">{sizeOptions.map(size => <option key={size} value={size}>{size.toUpperCase()} — {size === 'n' ? 'Fastest' : size === 'x' ? 'Most accurate' : 'Balanced'}</option>)}</select></label>}
             <div><p className="mb-2 text-[9px] font-black uppercase tracking-widest text-slate-400">Privacy mode</p><div className="space-y-2">{([['everyone', 'Blur everyone'], ['selected', 'Blur selected person'], ['except-selected', 'Everyone except selected']] as const).map(([value, label]) => <button key={value} onClick={() => setBlurMode(value)} className={`w-full rounded-xl border-2 px-3 py-2.5 text-left text-xs font-bold transition ${blurMode === value ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-white bg-white text-slate-500 hover:border-blue-200'}`}>{label}</button>)}</div></div>
             <div className="space-y-3"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Blur technique</p><div className="grid grid-cols-1 gap-2">{([['gaussian', 'Gaussian Blur'], ['pixelate', 'Pixelate'], ['black', 'Black Box']] as const).map(([value, label]) => <button key={value} onClick={() => setBlurEffect(value)} className={`rounded-xl px-3 py-2 text-left text-xs font-bold ${blurEffect === value ? 'bg-blue-600 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}>{label}</button>)}</div>{blurEffect !== 'black' && <label className="block"><span className="flex justify-between text-xs font-bold text-slate-500"><span>Intensity</span><span className="text-blue-600">{blurIntensity}</span></span><input type="range" min="1" max="100" value={blurIntensity} onChange={e => setBlurIntensity(Number(e.target.value))} className="mt-2 w-full accent-blue-600" /></label>}</div>
             <div className="rounded-xl bg-white p-3"><div className="mb-2 flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-blue-600" /><span className="text-xs font-bold text-slate-600">Person selection</span></div><div className="flex flex-wrap gap-2">{visibleTracks.map((track, index) => <button key={track.trackId} onClick={() => setSelectedTrackIds(current => { const next = new Set(current); if (next.has(track.trackId)) next.delete(track.trackId); else next.add(track.trackId); return next; })} className={`rounded-lg px-2.5 py-1.5 text-xs font-bold ${selectedTrackIds.has(track.trackId) ? 'bg-blue-600 text-white' : 'bg-slate-50 text-slate-600 border border-slate-200'}`}>Person {index + 1}</button>)}{visibleTracks.length === 0 && <span className="text-xs text-slate-400">Start camera first.</span>}</div></div>

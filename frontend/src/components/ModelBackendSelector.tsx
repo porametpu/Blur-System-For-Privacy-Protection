@@ -142,15 +142,19 @@ export default function ModelBackendSelector({ onClientModeChange, onModelChange
 
   const familyOptions = ['YOLOv8', 'YOLO11', 'YOLO26', 'YuNet', 'RetinaFace'];
   const sizeOptions = ['n', 's', 'm', 'l', 'x'];
-  const selectedModelKey = selectedFamily.startsWith('YOLO')
-    ? `${selectedFamily.toLowerCase().replace('yolov', 'yolo')}${selectedSize}`
-    : selectedFamily === 'YuNet' ? 'yunet' : 'retinaface';
+  const modelKeyForFamily = (family: string, size: string) => {
+    if (family === 'YOLOv8') return `yolov8${size}`;
+    if (family === 'YOLO11') return `yolo11${size}`;
+    if (family === 'YOLO26') return `yolo26${size}`;
+    return family === 'YuNet' ? 'yunet' : 'retinaface';
+  };
+  const selectedModelKey = modelKeyForFamily(selectedFamily, selectedSize);
   const selectedModel = models.find(model => model.key === selectedModelKey);
 
   const handleFamilyChange = (family: string) => {
     setSelectedFamily(family);
     if (family.startsWith('YOLO')) {
-      const key = `${family.toLowerCase().replace('yolov', 'yolo')}${selectedSize}`;
+      const key = modelKeyForFamily(family, selectedSize);
       if (models.some(model => model.key === key && model.available)) handleModelSelect(key);
     } else {
       handleModelSelect(family === 'YuNet' ? 'yunet' : 'retinaface');
@@ -159,7 +163,7 @@ export default function ModelBackendSelector({ onClientModeChange, onModelChange
 
   const handleSizeChange = (size: string) => {
     setSelectedSize(size);
-    const key = `${selectedFamily.toLowerCase().replace('yolov', 'yolo')}${size}`;
+    const key = modelKeyForFamily(selectedFamily, size);
     if (models.some(model => model.key === key && model.available)) handleModelSelect(key);
   };
 
@@ -182,8 +186,7 @@ export default function ModelBackendSelector({ onClientModeChange, onModelChange
   // Switch server backend
   // ------------------------------------------------------------------
   const handleSelect = async (key: BackendKey) => {
-    if (key === current) return;
-    if (exportStatus[key] === 'exporting') return;
+    if (key === current || switching === key) return;
     setError(null);
     setSwitching(key);
     try {
@@ -277,12 +280,17 @@ export default function ModelBackendSelector({ onClientModeChange, onModelChange
         const isExport = exportStatus[key] === 'exporting';
         const isError = exportStatus[key] === 'error';
         const noGpu = key === 'tensorrt' && !hasCuda;
-        const disabled = isExport || noGpu;
+        // An export may still be in progress from an earlier attempt. Keep
+        // the card actionable so the user can retry/select it; only block the
+        // card while this exact click is being submitted or when CUDA is
+        // genuinely required.
+        const disabled = noGpu || switching === key;
 
         return (
           <div key={key}>
             <button
-              onClick={() => !disabled && handleSelect(key)}
+              type="button"
+              onClick={() => handleSelect(key)}
               disabled={disabled}
               title={noGpu ? meta.warning : undefined}
               className={[

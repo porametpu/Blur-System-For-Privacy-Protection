@@ -232,8 +232,8 @@ export async function runVideoDetection(
   file:         File,
   fps:          number,
   totalFrames:  number,
-  skipFrames:   number = 5,
-  confThresh:   number = CONF_THRESH,
+  skipFrames:   number = 2,
+  confThresh:   number = 0.22,
   onProgress?:  (pct: number) => void,
 ): Promise<FrameResult[]> {
   const objectUrl = URL.createObjectURL(file);

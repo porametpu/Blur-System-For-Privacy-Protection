@@ -57,7 +57,7 @@ export const selectKeyframes = async (videoId: number, keyframeIndices: number[]
     if (!res.ok) await handleResponseError(res, 'Failed to select keyframes');
 };
 
-export const startDetection = async (videoId: number, keyframeIndices: number[], skipFrames: number = 3): Promise<any> => {
+export const startDetection = async (videoId: number, keyframeIndices: number[], skipFrames: number = 2): Promise<any> => {
     const fd = new FormData();
     fd.append('keyframe_indices', JSON.stringify(keyframeIndices));
     fd.append('skip_frames', skipFrames.toString());

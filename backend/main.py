@@ -8,7 +8,7 @@ import json
 import time
 from fastapi import FastAPI, File, UploadFile, HTTPException, Form, Depends, BackgroundTasks, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 import cloudinary
 import cloudinary.uploader
@@ -446,9 +446,19 @@ async def get_preview_frames(video_id: int, db: Session = Depends(get_db)):
 @app.get("/api/thumbnail/{video_id}/{frame_number}")
 async def serve_thumbnail(video_id: int, frame_number: int, db: Session = Depends(get_db)):
     pf = db.query(PreviewFrame).filter(PreviewFrame.video_id == video_id, PreviewFrame.frame_number == frame_number).first()
-    if not pf or not os.path.exists(pf.thumbnail_path):
-        raise HTTPException(404, "Thumbnail not found")
-    return FileResponse(pf.thumbnail_path)
+    if pf and os.path.exists(pf.thumbnail_path):
+        return FileResponse(pf.thumbnail_path)
+
+    video = db.query(Video).filter(Video.id == video_id).first()
+    if not video or frame_number < 0 or frame_number >= video.total_frames:
+        raise HTTPException(404, "Frame not found")
+    frame = RenderingService.generate_preview_frame(video.original_path, frame_number)
+    if frame is None:
+        raise HTTPException(404, "Frame not found")
+    success, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    if not success:
+        raise HTTPException(500, "Could not encode frame")
+    return Response(content=encoded.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 @app.post("/api/select-keyframes")
 async def select_keyframes(video_id: int = Form(...), keyframe_indices: str = Form(...), db: Session = Depends(get_db)):
@@ -513,7 +523,9 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
         # Keep tracks alive across skipped frames and allow faster-moving
         # faces to associate after their predicted box has shifted. This does
         # not add inference cost because it only changes tracker matching.
-        tracker = SimpleTracker(max_age=max(30, skip_frames * 8), min_iou=0.15)
+        # Keep occluded identities alive for several seconds so a face can
+        # reappear without creating a new person or leaving an unblurred gap.
+        tracker = SimpleTracker(max_age=max(150, skip_frames * 30), min_iou=0.10)
         
         identities = [] # list of dicts: {"identity_id": int, "avg_embedding": np.ndarray, "thumbnail": str, "count": 1, "conf": float}
         next_identity_id = 1
@@ -526,6 +538,7 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
         frame_idx = 0
         total_frames = video.total_frames
         keyframe_set = set(keyframe_indices)
+        next_detection_frame = 0
         
         while True:
             ret, frame = cap.read()
@@ -534,10 +547,20 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
                 
             processing_status[video_id]["progress"] = int((frame_idx / total_frames) * 100)
             
-            # Detect on keyframes or interval
+            # Shorten detector gaps when tracked boxes become uncertain.
             is_keyframe = frame_idx in keyframe_set
-            if is_keyframe or frame_idx % skip_frames == 0:
-                detections = detection_service.detect_faces(frame)
+            # With no active tracks, there is no stale prediction to correct;
+            # retain the configured cadence instead of scanning every frame.
+            max_uncertainty = max((track.get("uncertainty", 1.0) for track in tracker.tracks), default=0.0)
+            if max_uncertainty >= 0.65:
+                adaptive_interval = 1
+            elif max_uncertainty >= 0.35:
+                adaptive_interval = max(1, (skip_frames + 1) // 2)
+            else:
+                adaptive_interval = skip_frames
+            if is_keyframe or frame_idx >= next_detection_frame:
+                next_detection_frame = frame_idx + adaptive_interval
+                detections = detection_service.detect_faces(frame, conf_threshold=0.12)
                 
                 # Run the expensive face-recognition embedding step only on
                 # selected keyframes. Intermediate detector refreshes still
@@ -550,7 +573,10 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
                     
                     # Use moderate context while avoiding background/neighboring faces.
                     w, h = x2 - x1, y2 - y1
-                    if w < 32 or h < 32 or det["confidence"] < 0.30:
+                    # Keep low-confidence candidates for privacy coverage.
+                    # Recognition may reject them, but the tracker/renderer
+                    # must still carry the face so it is blurred by default.
+                    if w < 20 or h < 20 or det["confidence"] < 0.12:
                         continue
                     px1, py1 = max(0, int(x1 - w*0.25)), max(0, int(y1 - h*0.25))
                     px2, py2 = min(frame.shape[1], int(x2 + w*0.25)), min(frame.shape[0], int(y2 + h*0.25))
@@ -583,6 +609,21 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
                                 "count": 1,
                                 "conf": det["confidence"]
                             })
+
+                    # Prefer temporal continuity when a detector refresh
+                    # produces a borderline recognition result. A strong
+                    # overlap with an existing identity-bearing track is
+                    # safer than creating a duplicate identity mid-video.
+                    if tracker.tracks:
+                        best_track = None
+                        best_score = 0.0
+                        for existing_track in tracker.tracks:
+                            score, iou, center = tracker._association_score(existing_track["bbox"], bbox)
+                            if existing_track.get("identity_id") is not None and score > best_score and (iou >= 0.18 or center >= 0.60):
+                                best_track = existing_track
+                                best_score = score
+                        if best_track is not None and (identity_id is None or best_score >= 0.58):
+                            identity_id = best_track["identity_id"]
                             
                     tracker_input.append({
                         "bbox": bbox,
@@ -592,26 +633,27 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
                     })
                     
                 # Tracking
-                tracks = tracker.update(tracker_input)
+                tracks = tracker.update(tracker_input, frame)
             else:
                 # Do not run YOLO on skipped frames. Let the tracker advance
                 # existing identities using their last velocity until the next
                 # scheduled detection refreshes their positions.
-                tracks = tracker.update([])
+                tracks = tracker.update([], frame)
                 
             # Save detections to DB
             for track in tracks:
-                if track.get("identity_id") is not None:
-                    bbox = track["bbox"]
-                    df = DetectedFace(
-                        video_id=video_id,
-                        frame_number=frame_idx,
-                        bbox_x1=bbox["x1"], bbox_y1=bbox["y1"], bbox_x2=bbox["x2"], bbox_y2=bbox["y2"],
-                        confidence=1.0, # Approximate from track
-                        identity_id=track["identity_id"] # We need to map this later
-                    )
-                    # We store temporarily, we'll fix identity_ids after DB insertion
-                    db.add(df)
+                # Persist anonymous tracks too. The renderer treats a missing
+                # identity as blur-by-default, preventing detected faces from
+                # disappearing merely because recognition failed on a small or
+                # partially occluded crop.
+                bbox = track["bbox"]
+                db.add(DetectedFace(
+                    video_id=video_id,
+                    frame_number=frame_idx,
+                    bbox_x1=bbox["x1"], bbox_y1=bbox["y1"], bbox_x2=bbox["x2"], bbox_y2=bbox["y2"],
+                    confidence=track.get("uncertainty", 1.0),
+                    identity_id=track.get("identity_id"),
+                ))
                     
             frame_idx += 1
             if frame_idx % 100 == 0:
@@ -623,7 +665,7 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
         # Fill short internal gaps between confirmed boxes. This is much
         # cheaper than another detector pass and prevents brief tracker misses
         # from becoming visible holes in the rendered blur.
-        max_interpolation_gap = max(6, min(15, skip_frames * 4))
+        max_interpolation_gap = max(20, min(60, skip_frames * 15))
         faces_by_identity = {}
         saved_faces = db.query(DetectedFace).filter(
             DetectedFace.video_id == video_id
@@ -708,7 +750,7 @@ def detection_pipeline(video_id: int, keyframe_indices: list[int], skip_frames: 
         db.close()
 
 @app.post("/api/start-detection/{video_id}")
-async def start_detection(video_id: int, background_tasks: BackgroundTasks, keyframe_indices: str = Form(...), skip_frames: int = Form(3), db: Session = Depends(get_db)):
+async def start_detection(video_id: int, background_tasks: BackgroundTasks, keyframe_indices: str = Form(...), skip_frames: int = Form(2), db: Session = Depends(get_db)):
     video = db.query(Video).filter(Video.id == video_id).first()
     if not video:
         raise HTTPException(404, "Video not found")
@@ -845,7 +887,12 @@ async def webcam_detect(req: WebcamFrameRequest):
             result = detection_service.switch_model(req.model)
             if not result.get("success"):
                 raise HTTPException(400, result.get("error", "Failed to load selected model"))
-        detections = detection_service.detect_faces(image, conf_threshold=0.35)
+        # Livestream privacy favors recall: keep smaller/partially occluded
+        # faces so the canvas can blur them instead of dropping them early.
+        # Fast movement creates motion blur and lower confidence. Keep the
+        # livestream recall threshold lower than offline processing so a face
+        # is not dropped during a quick turn or hand movement.
+        detections = detection_service.detect_faces(image, conf_threshold=0.10)
         if req.session_id and recognition_service.active:
             if req.session_id not in webcam_sessions:
                 webcam_sessions[req.session_id] = {"tracks": [], "identities": [], "next_person_id": 1, "last_seen": time.time()}
@@ -926,7 +973,7 @@ def _recognition_pipeline_from_client(video_id: int, frame_detections: list[dict
 
                 # Use moderate context while avoiding background/neighboring faces.
                 w, h = x2 - x1, y2 - y1
-                if w < 32 or h < 32 or det["confidence"] < 0.30:
+                if w < 20 or h < 20 or det["confidence"] < 0.12:
                     continue
                 px1 = max(0, int(x1 - w * 0.25))
                 py1 = max(0, int(y1 - h * 0.25))
@@ -960,14 +1007,15 @@ def _recognition_pipeline_from_client(video_id: int, frame_detections: list[dict
                             "conf": det["confidence"],
                         })
 
-                if identity_id is not None:
-                    db.add(DetectedFace(
-                        video_id=video_id,
-                        frame_number=frame_number,
-                        bbox_x1=x1, bbox_y1=y1, bbox_x2=x2, bbox_y2=y2,
-                        confidence=det["confidence"],
-                        identity_id=identity_id,  # temp id — remapped below
-                    ))
+                # Keep detections even when recognition fails. Rendering
+                # intentionally blurs anonymous detections by default.
+                db.add(DetectedFace(
+                    video_id=video_id,
+                    frame_number=frame_number,
+                    bbox_x1=x1, bbox_y1=y1, bbox_x2=x2, bbox_y2=y2,
+                    confidence=det["confidence"],
+                    identity_id=identity_id,
+                ))
 
             if idx % 50 == 0:
                 db.commit()
@@ -983,6 +1031,38 @@ def _recognition_pipeline_from_client(video_id: int, frame_detections: list[dict
                     DetectedFace.identity_id == old_id,
                 ).update({"identity_id": new_id})
         identities = [item for item in identities if item["identity_id"] == temp_id_remap[item["identity_id"]]]
+
+        # Client ONNX intentionally samples every few frames for speed. Fill
+        # the short gaps so rendering still has a box on the skipped frames.
+        saved_faces = db.query(DetectedFace).filter(
+            DetectedFace.video_id == video_id
+        ).order_by(DetectedFace.identity_id, DetectedFace.frame_number).all()
+        faces_by_identity: dict[int, list[DetectedFace]] = {}
+        for face in saved_faces:
+            faces_by_identity.setdefault(face.identity_id, []).append(face)
+        existing_keys = {(face.identity_id, face.frame_number) for face in saved_faces}
+        for identity_id, identity_faces in faces_by_identity.items():
+            for previous, following in zip(identity_faces, identity_faces[1:]):
+                gap = following.frame_number - previous.frame_number - 1
+                if gap <= 0 or gap > 60:
+                    continue
+                for step in range(1, gap + 1):
+                    frame_number = previous.frame_number + step
+                    if (identity_id, frame_number) in existing_keys:
+                        continue
+                    ratio = step / (gap + 1)
+                    db.add(DetectedFace(
+                        video_id=video_id,
+                        frame_number=frame_number,
+                        bbox_x1=round(previous.bbox_x1 + (following.bbox_x1 - previous.bbox_x1) * ratio),
+                        bbox_y1=round(previous.bbox_y1 + (following.bbox_y1 - previous.bbox_y1) * ratio),
+                        bbox_x2=round(previous.bbox_x2 + (following.bbox_x2 - previous.bbox_x2) * ratio),
+                        bbox_y2=round(previous.bbox_y2 + (following.bbox_y2 - previous.bbox_y2) * ratio),
+                        confidence=min(previous.confidence, following.confidence),
+                        identity_id=identity_id,
+                    ))
+                    existing_keys.add((identity_id, frame_number))
+        db.commit()
 
         # --- Persist Identities & remap temp IDs ---
         id_map: dict[int, int] = {}
@@ -1113,7 +1193,8 @@ async def render_preview(video_id: int, blur_type: str = Form("gaussian"), blur_
             face_data[f.frame_number] = []
         face_data[f.frame_number].append({
             "bbox": {"x1": f.bbox_x1, "y1": f.bbox_y1, "x2": f.bbox_x2, "y2": f.bbox_y2},
-            "identity_id": f.identity_id
+            "identity_id": f.identity_id,
+            "uncertainty": f.confidence
         })
         
     manual_boxes_db = db.query(ManualBlurBox).filter(ManualBlurBox.video_id == video_id).all()
@@ -1172,7 +1253,8 @@ async def export_video(video_id: int, blur_type: str = Form("gaussian"), blur_st
             face_data[f.frame_number] = []
         face_data[f.frame_number].append({
             "bbox": {"x1": f.bbox_x1, "y1": f.bbox_y1, "x2": f.bbox_x2, "y2": f.bbox_y2},
-            "identity_id": f.identity_id
+            "identity_id": f.identity_id,
+            "uncertainty": f.confidence
         })
         
     manual_boxes_db = db.query(ManualBlurBox).filter(ManualBlurBox.video_id == video_id).all()

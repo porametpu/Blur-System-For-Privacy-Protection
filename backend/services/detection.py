@@ -97,7 +97,10 @@ class FaceDetectionService:
             pytorch_path = self._model_path("pytorch", key)
             onnx_path = self._model_path("onnx", key)
             available = self._model_available(key, "pytorch") or self._model_available(key, "onnx")
-            weights_kind = "face-trained" if "-face" in os.path.basename(pytorch_path) or "-face" in os.path.basename(onnx_path) else "general-object"
+            face_paths = [path for path in (pytorch_path, onnx_path)
+                          if "-face" in os.path.basename(path)
+                          and self._is_valid_model_file(path)]
+            weights_kind = "face-trained" if face_paths else "general-object"
             result.append({**meta, "key": key, "available": available,
                            "weights_kind": weights_kind,
                            "recommended_backends": ["pytorch", "onnx"] if meta["family"].startswith("YOLO") else ["onnx", "pytorch"]})
@@ -114,7 +117,10 @@ class FaceDetectionService:
                 backend = "pytorch"
             else:
                 return {"success": False, "error": f"Model weights are not installed for {MODEL_CATALOG[model_key]['label']}"}
-        if model_key == "yunet":
+        # These detectors are native OpenCV/Python implementations and do
+        # not use the YOLO export backends. Always load them through the
+        # native server path so selection works from every current backend.
+        if model_key in {"yunet", "retinaface"}:
             backend = "pytorch"
         if not self._model_available(model_key, backend):
             return {"success": False, "error": f"Model weights are not installed for {MODEL_CATALOG[model_key]['label']}"}
@@ -137,7 +143,14 @@ class FaceDetectionService:
     # Detection (unchanged interface)
     # ------------------------------------------------------------------
 
-    def detect_faces(self, frame: np.ndarray, conf_threshold: float = 0.25) -> list[dict]:
+    @staticmethod
+    def _inference_size(frame: np.ndarray) -> int:
+        """Keep small inputs fast, but preserve small faces in 1080p/4K video."""
+        if frame is not None and max(frame.shape[:2]) >= 1920:
+            return 1280
+        return 640
+
+    def detect_faces(self, frame: np.ndarray, conf_threshold: float = 0.16) -> list[dict]:
         if self.model is None or frame is None:
             return []
         try:
@@ -159,14 +172,40 @@ class FaceDetectionService:
                     if len(area) == 4:
                         detections.append({"bbox": {"x1": int(area[0]), "y1": int(area[1]), "x2": int(area[2]), "y2": int(area[3])}, "confidence": float(face.get("score", 0.0))})
                 return detections
+            # Reflected padding helps detect faces that enter from an image
+            # edge instead of being discarded by crop/letterbox handling.
+            pad = 0
+            inference_frame = frame
+            if max(frame.shape[:2]) >= 1920:
+                pad = max(32, min(96, int(min(frame.shape[:2]) * 0.025)))
+                inference_frame = cv2.copyMakeBorder(
+                    frame, pad, pad, pad, pad, cv2.BORDER_REFLECT_101
+                )
             results = self.model.predict(
-                frame,
+                inference_frame,
                 verbose=False,
                 device=self.device,
                 half=self.use_fp16,
                 conf=conf_threshold,
+                iou=0.55,
+                imgsz=self._inference_size(frame),
+                max_det=200,
             )
-            return self._parse_results(results)
+            detections = self._parse_results(results)
+            if pad:
+                height, width = frame.shape[:2]
+                for detection in detections:
+                    bbox = detection["bbox"]
+                    bbox["x1"] = max(0, min(width, bbox["x1"] - pad))
+                    bbox["y1"] = max(0, min(height, bbox["y1"] - pad))
+                    bbox["x2"] = max(0, min(width, bbox["x2"] - pad))
+                    bbox["y2"] = max(0, min(height, bbox["y2"] - pad))
+                detections = [
+                    d for d in detections
+                    if d["bbox"]["x2"] > d["bbox"]["x1"]
+                    and d["bbox"]["y2"] > d["bbox"]["y1"]
+                ]
+            return detections
         except Exception as e:
             print(f"[Detection] Error: {e}")
             return []
@@ -181,6 +220,9 @@ class FaceDetectionService:
                 device=self.device,
                 half=self.use_fp16,
                 conf=conf_threshold,
+                iou=0.55,
+                imgsz=max(self._inference_size(frame) for frame in frames),
+                max_det=200,
             )
             return [self._parse_results([r]) for r in results]
         except Exception as e:
@@ -224,12 +266,38 @@ class FaceDetectionService:
                 return True
             except Exception:
                 return False
-        return os.path.exists(self._model_path(backend, model_key))
+        return self._is_valid_model_file(self._model_path(backend, model_key))
+
+    @staticmethod
+    def _is_valid_model_file(path: str) -> bool:
+        """Reject missing files and unhydrated Git LFS pointer files."""
+        if not os.path.isfile(path) or os.path.getsize(path) < 1024:
+            return False
+        try:
+            with open(path, "rb") as handle:
+                header = handle.read(128)
+            return not header.startswith(b"version https://git-lfs.github.com/spec/v1")
+        except OSError:
+            return False
 
     def _load_backend_sync(self, backend: str, model_key: str | None = None) -> dict:
         """Load model synchronously.  Returns success dict."""
+        explicitly_requested_model = model_key is not None
         model_key = model_key or self.model_key
         model_path = self._model_path(backend, model_key)
+
+        if (not explicitly_requested_model and backend == "pytorch"
+                and not self._is_valid_model_file(model_path)
+                and self._is_valid_model_file(os.path.join(MODEL_DIR, FALLBACK_PT))):
+            model_key = "yolov8n"
+            model_path = os.path.join(MODEL_DIR, FALLBACK_PT)
+
+        if (explicitly_requested_model and MODEL_CATALOG[model_key]["family"].startswith("YOLO")
+                and not self._is_valid_model_file(model_path)):
+            message = f"Model weights are missing or still a Git LFS pointer: {model_path}"
+            self.export_status[backend] = "error"
+            self.export_errors[backend] = message
+            return {"success": False, "error": message}
 
         with self._lock:
             try:
@@ -333,14 +401,15 @@ class FaceDetectionService:
                     continue
                 x1, y1, x2, y2 = box.xyxy[0].tolist()
 
-                # General YOLOv8/YOLO11 weights detect the whole person, not a
-                # face. Approximate the head region with a tighter crop so the
-                # webcam overlay does not cover the hair/background area.
+                # Generic YOLO weights detect the whole person, not a face.
+                # Use a generous head region for livestream privacy coverage;
+                # the previous narrow crop cut off cheeks and chins.
                 if not self.is_face_model:
                     w, h = x2 - x1, y2 - y1
-                    x1  = x1 + w * 0.30
-                    x2  = x2 - w * 0.30
-                    y2  = y1 + h * 0.24
+                    x1  = x1 + w * 0.08
+                    x2  = x2 - w * 0.08
+                    y1  = y1
+                    y2  = y1 + h * 0.55
 
                 detections.append({
                     "bbox": {
